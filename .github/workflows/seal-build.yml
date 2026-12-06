@@ -1,0 +1,114 @@
+# Seal build: mirrors the Jenkinsfile's "test: baseline (main)" (Java 17) and
+# "test: baseline (next)" (Java 21) stages, which run
+#   ./mvnw -s settings.xml clean dependency:list verify -Dsort -B -U
+# Upstream has no GitHub Actions workflow that builds or tests this project.
+name: Seal Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: 'Surefire -Dtest selector; empty runs the full suite'
+        required: false
+        default: ''
+
+jobs:
+  build:
+    name: test (java ${{ matrix.java }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        java: [ '17', '21' ]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+          cache: maven
+
+      - name: Build and test
+        env:
+          MAVEN_OPTS: -Duser.home=/home/runner
+        # The Develocity (Gradle Enterprise) extension's local/remote build cache
+        # is turned off so surefire always executes instead of restoring results.
+        run: |
+          GE_FLAGS="-Dgradle.scan.disabled=true -Dgradle.cache.local.enabled=false -Dgradle.cache.remote.enabled=false"
+          if [ -n "${{ inputs.test-filter }}" ]; then
+            ./mvnw -s settings.xml $GE_FLAGS clean dependency:list verify -Dsort -B -U \
+              -Dtest='${{ inputs.test-filter }}' -Dsurefire.failIfNoSpecifiedTests=false
+          else
+            ./mvnw -s settings.xml $GE_FLAGS clean dependency:list verify -Dsort -B -U
+          fi
+
+      - name: Test summary and skipped tests
+        if: always()
+        run: |
+          python3 - <<'EOF'
+          import glob, os, re, xml.etree.ElementTree as ET
+          total = fail = err = skip = 0
+          skipped = []
+          def assumption_source(classname, tc_name, text):
+              # AssertJ/JUnit assumptions carry no message; show the assumption
+              # statement the test failed on, read from the frame in its trace.
+              simple = classname.rsplit('.', 1)[-1]
+              m = re.search(r'at ' + re.escape(classname) + r'[.$][^(]*\(' + re.escape(simple) + r'\.java:(\d+)\)', text or '')
+              path = 'src/test/java/' + classname.replace('.', '/') + '.java'
+              if not os.path.exists(path):
+                  return None
+              lines = open(path, encoding='utf-8').read().splitlines()
+              def stmt(n):
+                  out = [lines[n].strip()]
+                  if n + 1 < len(lines) and lines[n + 1].strip().startswith('.'):
+                      out.append(lines[n + 1].strip())
+                  return 'assumption not met: ' + ' '.join(out)
+              if m:
+                  return stmt(int(m.group(1)) - 1)
+              # No trace in the report: take the assumption in the test method,
+              # else the one in the class's @BeforeEach.
+              def assumes_in(start):
+                  for i in range(start + 1, len(lines)):
+                      if re.match(r'\s*@(Test|ParameterizedTest|BeforeEach|AfterEach|TestFactory)\b', lines[i]):
+                          break
+                      if 'assume' in lines[i]:
+                          return stmt(i)
+                  return None
+              method = tc_name.split('(')[0].split('[')[0]
+              for i, l in enumerate(lines):
+                  if re.search(r'\b' + re.escape(method) + r'\s*\(', l) and not l.strip().startswith('//'):
+                      r = assumes_in(i)
+                      if r:
+                          return r
+              for i, l in enumerate(lines):
+                  if '@BeforeEach' in l:
+                      r = assumes_in(i)
+                      if r:
+                          return r
+              return None
+          for f in sorted(glob.glob('target/surefire-reports/TEST-*.xml')):
+              r = ET.parse(f).getroot()
+              total += int(r.get('tests', 0)); fail += int(r.get('failures', 0))
+              err += int(r.get('errors', 0)); skip += int(r.get('skipped', 0))
+              for tc in r.iter('testcase'):
+                  s = tc.find('skipped')
+                  if s is not None:
+                      reason = (s.get('message') or '').strip()
+                      if not reason or reason.endswith('AssumptionViolatedException:'):
+                          reason = assumption_source(tc.get("classname"), tc.get("name"), s.text) or reason or (s.text or '').strip() or 'no reason given'
+                      reason = reason.splitlines()[0]
+                      skipped.append(f"{tc.get('classname')}#{tc.get('name')}: {reason}")
+          print(f"SUREFIRE SUMMARY: tests={total} passed={total-fail-err-skip} failures={fail} errors={err} skipped={skip}")
+          for line in skipped:
+              print("SKIPPED " + line)
+          EOF
+
+      - name: Upload jar
+        if: matrix.java == '17'
+        uses: actions/upload-artifact@v4
+        with:
+          name: spring-data-commons-jar
+          path: target/spring-data-commons-3.3.1.jar
+          if-no-files-found: error
