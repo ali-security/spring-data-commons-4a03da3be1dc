@@ -21,8 +21,11 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.core.MethodParameter;
+import org.springframework.core.SpringProperties;
 import org.springframework.core.convert.support.DefaultConversionService;
 import org.springframework.data.web.ProjectingJackson2HttpMessageConverterUnitTests.SampleInterface;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.web.context.request.ServletWebRequest;
 
 /**
  * Unit tests for {@link ProxyingHandlerMethodArgumentResolver}.
@@ -72,10 +75,63 @@ public class ProxyingHandlerMethodArgumentResolverUnitTests {
 		assertThat(resolver.supportsParameter(parameter)).isFalse();
 	}
 
+	@Test // GH-3495
+	void limitsCollectionSizeForDataBindingByDefault() throws Exception {
+
+		var request = new MockHttpServletRequest();
+		request.addParameter("names[1023]", "Dave");
+		request.addParameter("aliases[" + (Integer.MAX_VALUE - 1) + "]", "Carter");
+
+		var result = createProjection(resolver, request);
+
+		assertThat(result.getNames()).hasSize(MapDataBinder.DEFAULT_COLLECTION_LIMIT);
+		assertThat(result.getAliases()).isEmpty();
+	}
+
+	@Test // GH-3495
+	void usesCollectionSizeLimitConfiguredViaSpringProperties() throws Exception {
+
+		SpringProperties.setProperty(ProxyingHandlerMethodArgumentResolver.COLLECTION_SIZE_LIMIT_PARAM, "2048");
+
+		try {
+
+			var resolver = new ProxyingHandlerMethodArgumentResolver(() -> new DefaultConversionService(), true);
+
+			var request = new MockHttpServletRequest();
+			request.addParameter("names[2047]", "Dave");
+			request.addParameter("aliases[2048]", "Carter");
+
+			var result = createProjection(resolver, request);
+
+			assertThat(result.getNames()).hasSize(2048);
+			assertThat(result.getAliases()).isEmpty();
+
+		} finally {
+			SpringProperties.setProperty(ProxyingHandlerMethodArgumentResolver.COLLECTION_SIZE_LIMIT_PARAM, null);
+		}
+	}
+
+	private static CollectionPayload createProjection(ProxyingHandlerMethodArgumentResolver resolver,
+			MockHttpServletRequest request) throws Exception {
+
+		var method = Controller.class.getMethod("with", CollectionPayload.class);
+		var parameter = new MethodParameter(method, 0);
+
+		return (CollectionPayload) resolver.createAttribute("payload", parameter, null, new ServletWebRequest(request));
+	}
+
 	@ProjectedPayload
 	interface AnnotatedInterface {}
 
 	interface UnannotatedInterface {}
+
+	@ProjectedPayload
+	interface CollectionPayload {
+
+		List<String> getNames();
+
+		List<String> getAliases();
+	}
 
 	interface Controller {
 
@@ -86,5 +142,7 @@ public class ProxyingHandlerMethodArgumentResolverUnitTests {
 		void with(SampleInterface param);
 
 		void with(List<Object> param);
+
+		void with(CollectionPayload param);
 	}
 }
