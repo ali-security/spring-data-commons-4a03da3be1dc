@@ -25,7 +25,9 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.data.util.Lazy;
 import org.springframework.data.util.TypeInformation;
+import org.springframework.test.util.ReflectionTestUtils;
 
 /**
  * Unit tests for {@link PropertyPath}.
@@ -452,6 +454,25 @@ class PropertyPathUnitTests {
 	@Test // DATACMNS-1304
 	void detectsNestedSingleCharacterProperty() {
 		assertThat(from("category_B", Product.class).toDotPath()).isEqualTo("category.b");
+	}
+
+	@Test // CVE-2026-41716
+	@SuppressWarnings("unchecked")
+	void doesNotRetainUnresolvablePropertyNamesOnOwningType() {
+
+		TypeInformation<FooBar> type = TypeInformation.of(FooBar.class);
+
+		for (var i = 0; i < 1000; i++) {
+
+			var source = "unknown" + i;
+
+			assertThatExceptionOfType(PropertyReferenceException.class) //
+					.isThrownBy(() -> from(source, type));
+		}
+
+		var properties = (Lazy<Map<String, TypeInformation<?>>>) ReflectionTestUtils.getField(type, "fields");
+
+		assertThat(properties.get().keySet()).contains("name").noneMatch(it -> it.startsWith("unknown"));
 	}
 
 	private class Foo {

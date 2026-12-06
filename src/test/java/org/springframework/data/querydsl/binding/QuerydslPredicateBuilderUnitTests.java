@@ -20,6 +20,7 @@ import static org.assertj.core.api.Assumptions.*;
 import static org.springframework.test.util.ReflectionTestUtils.*;
 
 import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -31,6 +32,7 @@ import org.springframework.data.querydsl.SimpleEntityPathResolver;
 import org.springframework.data.querydsl.User;
 import org.springframework.data.querydsl.UserWrapper;
 import org.springframework.data.querydsl.Users;
+import org.springframework.data.util.Lazy;
 import org.springframework.data.util.TypeInformation;
 import org.springframework.data.util.Version;
 import org.springframework.format.support.DefaultFormattingConversionService;
@@ -253,5 +255,22 @@ class QuerydslPredicateBuilderUnitTests {
 		values.add("firstname", "");
 
 		assertThat(QuerydslPredicateBuilder.isEmpty(builder.getPredicate(USER_TYPE, values, DEFAULT_BINDINGS))).isTrue();
+	}
+
+	@Test // CVE-2026-41716
+	@SuppressWarnings("unchecked")
+	void doesNotRetainUnknownPropertyNamesOfDomainType() {
+
+		for (var i = 0; i < 1000; i++) {
+			values.add("unknown" + i, "value");
+		}
+
+		assertThat(QuerydslPredicateBuilder.isEmpty(builder.getPredicate(USER_TYPE, values, new QuerydslBindings())))
+				.isTrue();
+
+		var properties = (Lazy<Map<String, TypeInformation<?>>>) getField(USER_TYPE, "fields");
+
+		assertThat(properties.get().keySet()).contains("firstname", "lastname")
+				.noneMatch(it -> it.startsWith("unknown"));
 	}
 }

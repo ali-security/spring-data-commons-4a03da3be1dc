@@ -31,10 +31,13 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.MutablePropertyValues;
 import org.springframework.beans.NotWritablePropertyException;
 import org.springframework.beans.PropertyValues;
+import org.springframework.data.util.Lazy;
+import org.springframework.data.util.TypeInformation;
 import org.springframework.expression.spel.SpelEvaluationException;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.format.annotation.DateTimeFormat.ISO;
 import org.springframework.format.support.DefaultFormattingConversionService;
+import org.springframework.test.util.ReflectionTestUtils;
 
 /**
  * Unit tests for {@link MapDataBinder}.
@@ -116,6 +119,24 @@ class MapDataBinderUnitTests {
 		assertThatExceptionOfType(NotWritablePropertyException.class) //
 				.isThrownBy(() -> accessor.setPropertyValue("fooBar[T(java.lang.String)]", null)) //
 				.withCauseInstanceOf(SpelEvaluationException.class);
+	}
+
+	@Test // CVE-2026-41716
+	@SuppressWarnings("unchecked")
+	void doesNotRetainUnknownPropertyNamesOfTargetType() {
+
+		var values = new MutablePropertyValues();
+
+		for (var i = 0; i < 1000; i++) {
+			values.add("unknown" + i, "Value");
+		}
+
+		assertThat(bind(values)).isEmpty();
+
+		var properties = (Lazy<Map<String, TypeInformation<?>>>) ReflectionTestUtils
+				.getField(TypeInformation.of(Root.class), "fields");
+
+		assertThat(properties.get().keySet()).contains("foo", "bar").noneMatch(it -> it.startsWith("unknown"));
 	}
 
 	private static Map<String, Object> bind(PropertyValues values) {
